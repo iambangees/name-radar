@@ -22,7 +22,9 @@ https://iambangees.github.io/name-radar/ (main + gh-pages pushed).
 1. Cloudflare dashboard → Workers & Pages → KV → Create namespace,
    name it `name-radar`.
 2. Copy the namespace ID and paste it into `wrangler.toml`, replacing
-   `REPLACE_WITH_KV_ID` (binding name stays `RADAR_KV`).
+   `REPLACE_WITH_KV_ID` (binding name stays `RADAR_KV`), then commit +
+   push `main` BEFORE creating the Worker in step 5 — Workers Builds
+   deploys what's on GitHub, placeholder included.
 
 ## 4. Add the repo to the Cloudflare GitHub App
 
@@ -72,10 +74,18 @@ Then open the bot in Telegram and send `/start`, then a test watch, e.g.
    set the URL to `https://iambangees.github.io/name-radar/`
    (button text: `NameRadar`).
 2. Vercel → Add New Project → import the `name-radar` repo → set
-   **Root Directory** to `proxy/` → Deploy. This relay forwards
+   **Root Directory** to `proxy/` and **Project Name** to
+   `name-radar-api` (so the URL is `name-radar-api.vercel.app`, which
+   the Mini App already points at) → Deploy. This relay forwards
    `/api/*` to the Worker for networks that can't reach `workers.dev`
-   from Telegram's WebView. Point the Mini App's API base at the
-   resulting `*.vercel.app` URL.
+   from Telegram's WebView. If Vercel assigns a different URL, update
+   the API base in `site/app.js` and republish.
+
+## 9. Repo About link
+
+GitHub repo page → About gear → Description: "Telegram username
+auction tracker — alerts when a name you want lists on Fragment";
+Website: `https://iambangees.github.io/name-radar/`.
 
 ## Quick checks after setup
 
