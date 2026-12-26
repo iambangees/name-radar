@@ -15,8 +15,6 @@ crons = ["*/10 * * * *"]
 
 # KV for users (watches, Pro expiry, seen listings, delayed alert queue),
 # payment/alert dedupe keys and the feed cache.
-# Replace the placeholder id with the real namespace id at deploy time
-# (Cloudflare dashboard → Workers & Pages → KV → create "name-radar").
 [[kv_namespaces]]
 binding = "RADAR_KV"
 id = "1cdde281f0174c47bf39afb0955a92d9"
