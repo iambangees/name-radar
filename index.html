@@ -1,0 +1,460 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>NameRadar — Telegram username auction tracker</title>
+<meta name="description" content="Track Telegram usernames on Fragment auctions and sales. Set a keyword watch and get alerted in Telegram when a matching name appears.">
+<meta name="theme-color" content="#06120c">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{
+  --bg:#06120c; --bg2:#081a10; --card:#0b2114; --card2:#0e2a19;
+  --line:#1c3d28; --line2:#2a5a3b;
+  --text:#e8f6ec; --muted:#9dc4a9; --faint:#6f9279;
+  --mint:#2ee6a8; --mint-d:#0d3b28; --amber:#ffb648; --cyan:#4fd8e8;
+  --danger:#ff7a7a; --radius:16px;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html{scroll-behavior:smooth}
+body{background:radial-gradient(900px 480px at 85% -120px,#0e3a22 0%,transparent 60%),
+  radial-gradient(700px 420px at -10% 240px,#0a2c1a 0%,transparent 55%),var(--bg);
+  color:var(--text);font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+  -webkit-font-smoothing:antialiased;padding-bottom:env(safe-area-inset-bottom)}
+.wrap{max-width:720px;margin:0 auto;padding:0 16px 40px}
+svg{display:block}
+.icon{width:20px;height:20px;flex:none}
+.icon svg{width:100%;height:100%}
+a{color:var(--mint)}
+button{font:inherit;cursor:pointer}
+:focus-visible{outline:2px solid var(--mint);outline-offset:2px;border-radius:6px}
+
+/* header */
+header{display:flex;align-items:center;gap:10px;padding:18px 0 6px}
+.brand-mark{width:40px;height:40px;border-radius:12px;background:linear-gradient(145deg,#0e3a22,#081a10);
+  border:1px solid var(--line2);display:grid;place-items:center;color:var(--mint)}
+.brand-mark svg{width:26px;height:26px}
+.brand-text{font-size:20px;font-weight:800;letter-spacing:-.02em}
+.brand-text span{color:var(--mint)}
+.brand-sub{font-size:12px;color:var(--muted);margin-top:-3px}
+.pro-badge{margin-left:auto;display:none;align-items:center;gap:6px;background:var(--mint-d);
+  border:1px solid var(--line2);color:var(--mint);font-size:12px;font-weight:700;
+  padding:5px 10px;border-radius:999px}
+.pro-badge .icon{width:14px;height:14px}
+.pro-badge.on{display:inline-flex}
+
+/* hero */
+.hero{display:grid;grid-template-columns:1fr 190px;gap:18px;align-items:center;padding:22px 0 8px}
+h1{font-size:32px;line-height:1.12;letter-spacing:-.025em;font-weight:850}
+h1 .hl{color:var(--mint)}
+.hero p{color:var(--muted);margin:12px 0 16px;font-size:15.5px}
+.hero-ctas{display:flex;gap:10px;flex-wrap:wrap}
+.btn{display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line2);
+  background:var(--card);color:var(--text);font-weight:700;font-size:15px;
+  padding:11px 18px;border-radius:12px;text-decoration:none;transition:transform .12s,background .15s,border-color .15s}
+.btn:hover{background:var(--card2);border-color:var(--mint)}
+.btn:active{transform:scale(.98)}
+.btn.primary{background:var(--mint);border-color:var(--mint);color:#04240f}
+.btn.primary:hover{background:#54f0bb}
+.btn[disabled]{opacity:.55;cursor:wait}
+.btn .icon{width:17px;height:17px}
+.hero-chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.chip{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--muted);
+  border:1px solid var(--line);background:rgba(11,33,20,.65);padding:5px 10px;border-radius:999px}
+.chip .icon{width:13px;height:13px;color:var(--mint)}
+
+/* radar visual */
+.radar{position:relative;width:190px;height:190px;margin:0 auto}
+.radar svg{width:100%;height:100%}
+.radar .sweep{transform-origin:100px 100px;animation:sweep 5.5s linear infinite}
+.radar .blip{animation:blip 5.5s ease-in-out infinite}
+.radar .blip.b2{animation-delay:1.7s}.radar .blip.b3{animation-delay:3.4s}
+@keyframes sweep{to{transform:rotate(360deg)}}
+@keyframes blip{0%,100%{opacity:.25}12%{opacity:1}45%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){
+  .radar .sweep,.radar .blip{animation:none}
+  html{scroll-behavior:auto}
+  *{transition:none!important}
+}
+
+/* sections */
+section{margin-top:34px}
+.sec-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.sec-head .icon{width:22px;height:22px;color:var(--mint)}
+h2{font-size:21px;letter-spacing:-.015em;font-weight:800}
+.sec-sub{color:var(--muted);font-size:14px;margin-bottom:14px}
+.card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px}
+
+/* feed */
+.feed-tools{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.seg{display:inline-flex;background:var(--bg2);border:1px solid var(--line);border-radius:11px;padding:3px;gap:2px}
+.seg button{border:0;background:transparent;color:var(--muted);font-weight:700;font-size:13.5px;
+  padding:7px 13px;border-radius:8px;transition:background .15s,color .15s}
+.seg button[aria-checked="true"]{background:var(--mint-d);color:var(--mint)}
+.search-box{position:relative;flex:1;min-width:140px}
+.search-box .icon{position:absolute;left:10px;top:50%;transform:translateY(-50%);width:16px;height:16px;color:var(--faint)}
+.search-box input{width:100%;background:var(--bg2);border:1px solid var(--line);color:var(--text);
+  border-radius:11px;padding:10px 12px 10px 34px;font:inherit;font-size:14px}
+select{background:var(--bg2);border:1px solid var(--line);color:var(--text);border-radius:11px;
+  padding:10px;font:inherit;font-size:14px;font-weight:600}
+.refresh-btn{margin-left:auto}
+.refresh-btn.spinning .icon{animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.feed-status{font-size:13px;color:var(--faint);margin-bottom:12px;display:flex;gap:6px;align-items:center}
+.feed-status .icon{width:14px;height:14px}
+.feed-list{display:grid;gap:10px}
+.feed-item{display:flex;align-items:center;gap:12px;background:linear-gradient(180deg,var(--card2),var(--card));
+  border:1px solid var(--line);border-radius:14px;padding:13px 15px;text-decoration:none;color:var(--text);
+  transition:border-color .15s,transform .12s}
+.feed-item:hover{border-color:var(--line2);transform:translateY(-1px)}
+.feed-main{min-width:0;flex:1}
+.feed-name{font-weight:800;font-size:16.5px;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.feed-name .at{color:var(--faint);font-weight:600}
+.feed-meta{font-size:13px;color:var(--muted);display:flex;gap:10px;flex-wrap:wrap;margin-top:2px}
+.feed-meta .cd{color:var(--amber);font-weight:700}
+.feed-side{text-align:right;flex:none}
+.feed-price{font-weight:800;font-size:15.5px;color:var(--mint);white-space:nowrap}
+.feed-price.unknown{color:var(--faint);font-weight:600;font-size:13px}
+.badge{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:800;letter-spacing:.04em;
+  text-transform:uppercase;padding:3px 8px;border-radius:999px;margin-top:4px}
+.badge .icon{width:11px;height:11px}
+.badge.auction{background:rgba(255,182,72,.14);color:var(--amber);border:1px solid rgba(255,182,72,.4)}
+.badge.sale{background:rgba(79,216,232,.12);color:var(--cyan);border:1px solid rgba(79,216,232,.38)}
+.feed-item .ext{width:16px;height:16px;color:var(--faint)}
+.state{border:1px dashed var(--line2);border-radius:14px;padding:26px 18px;text-align:center;color:var(--muted)}
+.state .icon{width:30px;height:30px;margin:0 auto 10px;color:var(--faint)}
+.state strong{color:var(--text);display:block;margin-bottom:4px;font-size:15.5px}
+.state .btn{margin-top:14px}
+.skeleton{height:72px;border-radius:14px;border:1px solid var(--line);
+  background:linear-gradient(100deg,var(--card) 40%,var(--card2) 50%,var(--card) 60%);
+  background-size:200% 100%;animation:shimmer 1.3s infinite}
+@keyframes shimmer{to{background-position:-200% 0}}
+@media (prefers-reduced-motion:reduce){.skeleton{animation:none}}
+.honest-note{font-size:13px;color:var(--faint);margin-top:12px;display:flex;gap:8px}
+.honest-note .icon{width:15px;height:15px;flex:none;margin-top:2px;color:var(--muted)}
+
+/* watch builder */
+.field{margin-bottom:15px}
+.field label,.field .lbl{display:block;font-size:13px;font-weight:700;color:var(--muted);
+  letter-spacing:.03em;text-transform:uppercase;margin-bottom:7px}
+.field input[type="text"],.field input[type="number"]{width:100%;background:var(--bg2);
+  border:1px solid var(--line);color:var(--text);border-radius:11px;padding:12px 14px;font:inherit;font-size:16px}
+.field input::placeholder{color:var(--faint)}
+.kw-wrap{position:relative}
+.kw-wrap .at{position:absolute;left:14px;top:50%;transform:translateY(-50%);color:var(--faint);font-weight:700}
+.kw-wrap input{padding-left:32px!important}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+.hint{font-size:12.5px;color:var(--faint);margin-top:5px}
+.toggle-row{display:flex;align-items:center;gap:12px;background:var(--bg2);border:1px solid var(--line);
+  border-radius:11px;padding:12px 14px}
+.toggle-row .t-text{flex:1}
+.toggle-row .t-title{font-weight:700;font-size:14.5px}
+.toggle-row .t-sub{font-size:12.5px;color:var(--muted)}
+.switch{position:relative;width:50px;height:29px;flex:none;border-radius:999px;border:1px solid var(--line2);
+  background:var(--bg);transition:background .18s;padding:0}
+.switch::after{content:"";position:absolute;top:3px;left:3px;width:21px;height:21px;border-radius:50%;
+  background:var(--muted);transition:transform .18s,background .18s}
+.switch[aria-checked="true"]{background:var(--mint-d);border-color:var(--mint)}
+.switch[aria-checked="true"]::after{transform:translateX(21px);background:var(--mint)}
+.preview{border:1px solid var(--line2);background:rgba(46,230,168,.06);border-radius:12px;
+  padding:13px 15px;margin-bottom:15px;font-size:14px}
+.preview .pv-head{display:flex;align-items:center;gap:8px;font-weight:800}
+.preview .pv-head .icon{width:17px;height:17px;color:var(--mint)}
+.preview .pv-names{color:var(--muted);margin-top:5px;word-break:break-word}
+.preview .pv-names b{color:var(--text)}
+.form-error{display:none;color:var(--danger);font-size:14px;font-weight:600;margin-bottom:12px}
+.form-error.on{display:block}
+.builder-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.local-note{font-size:13px;color:var(--muted);display:flex;gap:8px;align-items:flex-start}
+.local-note .icon{width:15px;height:15px;flex:none;margin-top:2px;color:var(--amber)}
+
+/* watches */
+.watch-item{display:flex;align-items:center;gap:12px;background:linear-gradient(180deg,var(--card2),var(--card));
+  border:1px solid var(--line);border-radius:14px;padding:13px 15px}
+.watch-item + .watch-item{margin-top:10px}
+.watch-main{flex:1;min-width:0}
+.watch-kw{font-weight:800;font-size:16px}
+.watch-desc{font-size:13px;color:var(--muted)}
+.watch-hit{font-size:12.5px;color:var(--mint);font-weight:700;margin-top:2px}
+.del-btn{border:1px solid var(--line);background:var(--bg2);color:var(--muted);border-radius:10px;
+  width:38px;height:38px;display:grid;place-items:center;transition:color .15s,border-color .15s}
+.del-btn:hover{color:var(--danger);border-color:var(--danger)}
+.del-btn .icon{width:17px;height:17px}
+.watch-count{font-size:13px;color:var(--faint);margin-bottom:12px}
+
+/* plans */
+.plans{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.plan{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px;position:relative}
+.plan.pro{border-color:var(--mint);box-shadow:0 0 0 1px var(--mint),0 12px 34px -18px rgba(46,230,168,.45)}
+.plan-tag{position:absolute;top:-11px;right:14px;background:var(--mint);color:#04240f;font-size:11px;
+  font-weight:850;letter-spacing:.05em;text-transform:uppercase;padding:3px 9px;border-radius:999px}
+.plan h3{font-size:16px;font-weight:800;display:flex;align-items:center;gap:8px}
+.plan h3 .icon{width:18px;height:18px;color:var(--mint)}
+.plan .price{font-size:26px;font-weight:850;letter-spacing:-.02em;margin:8px 0 2px}
+.plan .price small{font-size:13px;color:var(--muted);font-weight:600}
+.plan ul{list-style:none;margin-top:12px;display:grid;gap:8px}
+.plan li{display:flex;gap:8px;font-size:14px;color:var(--muted);align-items:flex-start}
+.plan li .icon{width:15px;height:15px;color:var(--mint);margin-top:3px}
+.plan li b{color:var(--text)}
+.upgrade-row{margin-top:16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.upgrade-note{font-size:13px;color:var(--muted)}
+
+/* steps */
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.step{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line);
+  border-radius:var(--radius);padding:18px}
+.step .num{width:34px;height:34px;border-radius:11px;background:var(--mint-d);border:1px solid var(--line2);
+  display:grid;place-items:center;color:var(--mint);margin-bottom:12px}
+.step .num .icon{width:18px;height:18px}
+.step h3{font-size:15.5px;font-weight:800;margin-bottom:5px}
+.step p{font-size:13.5px;color:var(--muted)}
+
+/* footer */
+footer{margin-top:40px;border-top:1px solid var(--line);padding-top:20px;color:var(--faint);font-size:13px}
+footer .limits{display:grid;gap:7px;margin-bottom:18px}
+footer .limits li{list-style:none;display:flex;gap:8px}
+footer .limits .icon{width:14px;height:14px;flex:none;margin-top:3px;color:var(--muted)}
+.hub-link{display:inline-flex;align-items:center;gap:7px;font-weight:700;text-decoration:none;font-size:14px}
+.hub-link:hover{text-decoration:underline}
+
+/* toast */
+.toast{position:fixed;left:50%;bottom:22px;transform:translate(-50%,80px);background:#0e2a19;
+  border:1px solid var(--line2);color:var(--text);font-weight:650;font-size:14.5px;
+  padding:12px 18px;border-radius:12px;box-shadow:0 16px 40px -12px rgba(0,0,0,.6);
+  opacity:0;transition:transform .25s,opacity .25s;z-index:50;max-width:calc(100vw - 32px);text-align:center}
+.toast.on{transform:translate(-50%,0);opacity:1}
+.toast.err{border-color:var(--danger)}
+
+@media (max-width:560px){
+  .hero{grid-template-columns:1fr;text-align:left}
+  .radar{width:180px;height:180px;order:-1;margin:0 auto}
+  h1{font-size:28px}
+  .plans{grid-template-columns:1fr}
+  .steps{grid-template-columns:1fr}
+  .grid3{grid-template-columns:1fr 1fr}
+  .refresh-btn{margin-left:0}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand-mark" data-icon="radar"></div>
+    <div>
+      <div class="brand-text">Name<span>Radar</span></div>
+      <div class="brand-sub">Telegram username tracker</div>
+    </div>
+    <span class="pro-badge" id="proBadge"><span class="icon" data-icon="star"></span><span id="proBadgeText">Pro</span></span>
+  </header>
+
+  <div class="hero">
+    <div>
+      <h1>Catch the username before the <span class="hl">hammer falls.</span></h1>
+      <p>NameRadar watches Fragment auctions and sales for Telegram usernames.
+         Set a keyword watch and get alerted in Telegram the moment a matching name appears — before someone else bids.</p>
+      <div class="hero-ctas">
+        <a class="btn primary" href="#builder"><span class="icon" data-icon="target"></span>Watch a keyword</a>
+        <a class="btn" href="#feed"><span class="icon" data-icon="radar"></span>See live feed</a>
+      </div>
+      <div class="hero-chips">
+        <span class="chip"><span class="icon" data-icon="clock"></span>Checked every ~10 minutes</span>
+        <span class="chip"><span class="icon" data-icon="gavel"></span>Fragment auctions &amp; sales</span>
+        <span class="chip"><span class="icon" data-icon="bell"></span>Alerts inside Telegram</span>
+      </div>
+    </div>
+    <div class="radar" aria-hidden="true">
+      <svg viewBox="0 0 200 200">
+        <defs>
+          <radialGradient id="sweepGrad" cx="50%" cy="50%" r="50%">
+            <stop offset="0%" stop-color="#2ee6a8" stop-opacity=".55"/>
+            <stop offset="100%" stop-color="#2ee6a8" stop-opacity="0"/>
+          </radialGradient>
+        </defs>
+        <circle cx="100" cy="100" r="96" fill="#081a10" stroke="#2a5a3b" stroke-width="1.5"/>
+        <circle cx="100" cy="100" r="72" fill="none" stroke="#1c3d28"/>
+        <circle cx="100" cy="100" r="48" fill="none" stroke="#1c3d28"/>
+        <circle cx="100" cy="100" r="24" fill="none" stroke="#1c3d28"/>
+        <path d="M100 4v192M4 100h192" stroke="#14301f"/>
+        <path d="M32 32l136 136M168 32L32 168" stroke="#0f2819"/>
+        <g class="sweep">
+          <path d="M100 100 L100 6 A94 94 0 0 1 166 34 Z" fill="url(#sweepGrad)"/>
+          <path d="M100 100 L100 6" stroke="#2ee6a8" stroke-width="2" stroke-linecap="round"/>
+        </g>
+        <circle class="blip" cx="140" cy="66" r="5" fill="#ffb648"/>
+        <circle class="blip b2" cx="64" cy="128" r="4.5" fill="#2ee6a8"/>
+        <circle class="blip b3" cx="128" cy="142" r="4" fill="#4fd8e8"/>
+        <circle cx="100" cy="100" r="4" fill="#2ee6a8"/>
+      </svg>
+    </div>
+  </div>
+
+  <section id="feed">
+    <div class="sec-head"><span class="icon" data-icon="radar"></span><h2>Live on Fragment</h2></div>
+    <p class="sec-sub">The latest usernames in auction or listed for sale. Tap any name to open it on Fragment.</p>
+    <div class="feed-tools">
+      <div class="seg" role="radiogroup" aria-label="Filter listings" id="feedFilter">
+        <button role="radio" aria-checked="true" data-filter="all">All</button>
+        <button role="radio" aria-checked="false" data-filter="auction">Auctions</button>
+        <button role="radio" aria-checked="false" data-filter="sale">For sale</button>
+      </div>
+      <div class="search-box">
+        <span class="icon" data-icon="search"></span>
+        <input type="search" id="feedSearch" placeholder="Search names…" aria-label="Search names in feed">
+      </div>
+      <select id="feedSort" aria-label="Sort listings">
+        <option value="ending">Ending soon</option>
+        <option value="priceAsc">Price: low first</option>
+        <option value="priceDesc">Price: high first</option>
+        <option value="recent">Recently changed</option>
+      </select>
+      <button class="btn refresh-btn" id="refreshBtn" type="button"><span class="icon" data-icon="refresh"></span>Refresh</button>
+    </div>
+    <div class="feed-status" id="feedStatus" aria-live="polite"><span class="icon" data-icon="clock"></span><span>Loading the latest listings…</span></div>
+    <div class="feed-list" id="feedList">
+      <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
+    </div>
+    <p class="honest-note"><span class="icon" data-icon="shield"></span>
+      <span>Listings are checked every ~10 minutes from the apiton on-chain index, so a price or end time can
+      move between checks. Always verify on Fragment before bidding — NameRadar never bids or buys for you.</span></p>
+  </section>
+
+  <section id="builder">
+    <div class="sec-head"><span class="icon" data-icon="sliders"></span><h2>Watch builder</h2></div>
+    <p class="sec-sub">Describe the name you want. The preview checks your rules against the current feed instantly.</p>
+    <div class="card">
+      <div class="field">
+        <label for="kwInput">Keyword</label>
+        <div class="kw-wrap"><span class="at">@</span>
+          <input type="text" id="kwInput" placeholder="crypto" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="32">
+        </div>
+        <p class="hint">Letters, numbers and underscores — the way Telegram usernames work.</p>
+      </div>
+      <div class="field">
+        <span class="lbl" id="modeLbl">Match</span>
+        <div class="seg" role="radiogroup" aria-labelledby="modeLbl" id="modeSeg">
+          <button role="radio" aria-checked="true" data-mode="contains">Contains</button>
+          <button role="radio" aria-checked="false" data-mode="starts">Starts with</button>
+          <button role="radio" aria-checked="false" data-mode="ends">Ends with</button>
+          <button role="radio" aria-checked="false" data-mode="exact">Exact</button>
+        </div>
+      </div>
+      <div class="grid3">
+        <div class="field">
+          <label for="minLen">Min length</label>
+          <input type="number" id="minLen" min="1" max="32" placeholder="Any" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="maxLen">Max length</label>
+          <input type="number" id="maxLen" min="1" max="32" placeholder="Any" inputmode="numeric">
+        </div>
+        <div class="field">
+          <label for="maxTon">Max price (TON)</label>
+          <input type="number" id="maxTon" min="0" step="any" placeholder="Any" inputmode="decimal">
+        </div>
+      </div>
+      <div class="field">
+        <div class="toggle-row">
+          <div class="t-text">
+            <div class="t-title">Similar spellings</div>
+            <div class="t-sub">Also catch near-misses like crypt0king or c_r_y_p_t_o for “crypto”.</div>
+          </div>
+          <button class="switch" id="similarToggle" role="switch" aria-checked="false" aria-label="Similar spellings"></button>
+        </div>
+      </div>
+      <div class="preview" id="preview" aria-live="polite">
+        <div class="pv-head"><span class="icon" data-icon="eye"></span><span id="previewHead">Preview against the current feed</span></div>
+        <div class="pv-names" id="previewNames">Type a keyword to see what would match right now.</div>
+      </div>
+      <p class="form-error" id="formError" role="alert"></p>
+      <div class="builder-actions">
+        <button class="btn primary" id="addWatchBtn" type="button"><span class="icon" data-icon="plus"></span>Add watch</button>
+        <p class="local-note" id="builderNote"><span class="icon" data-icon="bell"></span>
+          <span id="builderNoteText">Alerts are sent by <a href="https://t.me/NamesRadarBot">@NamesRadarBot</a> in Telegram.</span></p>
+      </div>
+    </div>
+  </section>
+
+  <section id="watches">
+    <div class="sec-head"><span class="icon" data-icon="eye"></span><h2>My watches</h2></div>
+    <p class="watch-count" id="watchCount"></p>
+    <div id="watchList"></div>
+  </section>
+
+  <section id="plans">
+    <div class="sec-head"><span class="icon" data-icon="layers"></span><h2>Free vs Pro</h2></div>
+    <p class="sec-sub">Free keeps an eye on one name. Pro watches your whole list and alerts you at the next check.</p>
+    <div class="plans">
+      <div class="plan">
+        <h3><span class="icon" data-icon="radar"></span>Free</h3>
+        <div class="price">0 <small>forever</small></div>
+        <ul>
+          <li><span class="icon" data-icon="check"></span><span><b>1 watch</b> at a time</span></li>
+          <li><span class="icon" data-icon="check"></span><span>Alerts delayed <b>6 hours</b></span></li>
+          <li><span class="icon" data-icon="check"></span><span>Full live feed browsing</span></li>
+          <li><span class="icon" data-icon="check"></span><span>Keyword, length &amp; price rules</span></li>
+        </ul>
+      </div>
+      <div class="plan pro">
+        <span class="plan-tag">Faster alerts</span>
+        <h3><span class="icon" data-icon="star"></span>Pro</h3>
+        <div class="price">100 Stars <small>/ 30 days</small></div>
+        <ul>
+          <li><span class="icon" data-icon="check"></span><span>Up to <b>50 watches</b></span></li>
+          <li><span class="icon" data-icon="bolt"></span><span>Alerts at the <b>next check</b> (~10 min)</span></li>
+          <li><span class="icon" data-icon="check"></span><span>Watch a whole portfolio of names at once</span></li>
+          <li><span class="icon" data-icon="check"></span><span>Expires cleanly — renew only if you want</span></li>
+        </ul>
+      </div>
+    </div>
+    <div class="upgrade-row">
+      <button class="btn primary" id="upgradeBtn" type="button"><span class="icon" data-icon="star"></span>Upgrade to Pro — 100 Stars</button>
+      <span class="upgrade-note" id="upgradeNote">Paid with Telegram Stars inside the bot. No card, no subscription trap — it simply expires after 30 days.</span>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="sec-head"><span class="icon" data-icon="send"></span><h2>How it works</h2></div>
+    <p class="sec-sub">Three steps between you and the name you want.</p>
+    <div class="steps">
+      <div class="step">
+        <div class="num"><span class="icon" data-icon="target"></span></div>
+        <h3>1. Set a watch</h3>
+        <p>Pick a keyword and rules — starts with, length, max price in TON, similar spellings.</p>
+      </div>
+      <div class="step">
+        <div class="num"><span class="icon" data-icon="radar"></span></div>
+        <h3>2. Radar sweeps</h3>
+        <p>Every ~10 minutes NameRadar checks new Fragment auctions and sales against your watches.</p>
+      </div>
+      <div class="step">
+        <div class="num"><span class="icon" data-icon="bell"></span></div>
+        <h3>3. Get alerted</h3>
+        <p>A match lands in your Telegram with the price and a direct Fragment link, ready to bid.</p>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <ul class="limits">
+      <li><span class="icon" data-icon="clock"></span><span>Checks run every ~10 minutes — a fast auction can start and move between sweeps. Pro alerts go out at the next check; Free alerts are delayed 6 hours.</span></li>
+      <li><span class="icon" data-icon="shield"></span><span>Data comes from the apiton on-chain index of Fragment activity. Prices and end times can be stale or change; verify on Fragment before bidding. NameRadar never bids, buys or holds funds.</span></li>
+      <li><span class="icon" data-icon="eye"></span><span>Only names listed on Fragment are tracked. A name that is taken, unlisted or sold privately will not appear.</span></li>
+    </ul>
+    <a class="hub-link" href="https://iambangees.github.io/bangees-hub/">More projects by Bangees →</a>
+  </footer>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="helpers.js"></script>
+<script src="icons.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
