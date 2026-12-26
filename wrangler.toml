@@ -1,0 +1,22 @@
+# NameRadar bot — Cloudflare Worker config.
+# Deployed via Workers Builds (Git-connected): push to main auto-deploys.
+# Never hand-paste bot/worker.js into the dashboard editor (code drifts).
+name = "name-radar-bot"
+main = "bot/worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Poll apiton for changed auction/sale usernames every 10 minutes
+# (one call per run, ~4.3k/month — inside apiton's anonymous quota;
+# set the optional APITON_KEY secret for a higher limit).
+# The same run delivers due delayed Free-plan alerts.
+[triggers]
+crons = ["*/10 * * * *"]
+
+# KV for users (watches, Pro expiry, seen listings, delayed alert queue),
+# payment/alert dedupe keys and the feed cache.
+# Replace the placeholder id with the real namespace id at deploy time
+# (Cloudflare dashboard → Workers & Pages → KV → create "name-radar").
+[[kv_namespaces]]
+binding = "RADAR_KV"
+id = "REPLACE_WITH_KV_ID"
