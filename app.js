@@ -13,6 +13,7 @@
   var H = window.NRHelpers;
   var ICONS = window.NRIcons || {};
   var LS_KEY = "nameradar.watches.v1";
+  var FEED_LS_KEY = "nameradar.feed.v1";
   var FREE_LIMIT = 1, PRO_LIMIT = 50, LOCAL_LIMIT = 50;
 
   var tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
@@ -21,6 +22,7 @@
 
   var state = {
     feed: [], fetchedAt: null, feedError: false, feedLoaded: false,
+    feedStale: false, feedStaleError: null, endedHidden: 0,
     watches: [], pro: false, proUntil: null, pendingCount: 0,
     filter: "all", sort: "ending", query: "",
     mode: "contains", similar: false, synced: false
@@ -55,11 +57,15 @@
     opts = opts || {};
     var attempt = function (i) {
       if (i >= API_BASES.length) return Promise.reject(new Error("api_unreachable"));
+      var ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+      var timer = ctrl ? setTimeout(function () { ctrl.abort(); }, opts.timeoutMs || 10000) : null;
       return fetch(API_BASES[i] + path, {
+        signal: ctrl ? ctrl.signal : undefined,
         method: opts.method || "GET",
         headers: opts.body ? { "Content-Type": "application/json" } : undefined,
         body: opts.body ? JSON.stringify(opts.body) : undefined
       }).then(function (res) {
+        if (timer) clearTimeout(timer);
         return res.json().catch(function () { return {}; }).then(function (data) {
           if (!res.ok) {
             var err = new Error(data && data.error ? data.error : "http_" + res.status);
@@ -72,6 +78,7 @@
           return data;
         });
       }).catch(function (err) {
+        if (timer) clearTimeout(timer);
         if (err && err.data) throw err;
         if (i + 1 < API_BASES.length) return attempt(i + 1);
         throw err;
@@ -112,6 +119,7 @@
     var list = $("feedList");
     var status = $("feedStatus");
     if (state.feedError) {
+      $("feedBanner").className = "feed-banner";
       status.innerHTML = icon("clock") + "<span>Could not reach the NameRadar API.</span>";
       list.innerHTML =
         '<div class="state">' + icon("radar") +
@@ -122,9 +130,27 @@
       return;
     }
     if (!state.feedLoaded) return; /* skeletons stay */
+    var banner = $("feedBanner");
+    if (state.feedStale) {
+      var since = state.fetchedAt
+        ? H.formatDateTime(state.fetchedAt) + " (" + H.timeAgo(state.fetchedAt) + ")" : "earlier";
+      banner.innerHTML = icon("clock") + "<span><b>Feed delayed.</b> The listing source is not " +
+        "answering right now, so these are the last known listings from " + esc(since) +
+        ". Prices may have moved and some auctions may have ended — verify on Fragment. " +
+        "Alerts resume automatically when the feed recovers.</span>";
+      banner.className = "feed-banner on";
+    } else {
+      banner.innerHTML = "";
+      banner.className = "feed-banner";
+    }
     var when = state.fetchedAt ? " · updated " + H.timeAgo(state.fetchedAt) : "";
     status.innerHTML = icon("clock") + "<span>" + state.feed.length +
-      (state.feed.length === 1 ? " listing" : " listings") + " · checked every ~10 min" + esc(when) + "</span>";
+      (state.feed.length === 1 ? " listing" : " listings") +
+      (state.feedStale ? " · feed delayed, last updated " +
+          esc(state.fetchedAt ? H.formatDateTime(state.fetchedAt) : "unknown")
+        : " · checked every ~10 min" + esc(when)) +
+      (state.endedHidden ? " · " + state.endedHidden + " ended auction(s) hidden" : "") +
+      "</span>";
 
     var items = visibleFeed();
     if (!items.length) {
@@ -139,9 +165,10 @@
     }
     list.innerHTML = items.map(function (it) {
       var isAuction = it.status === "auction";
+      var ended = H.isEnded(it);
       var cd = isAuction ? H.formatCountdown(it.auction_end) : "";
       var changed = it.changed_at ? H.timeAgo(it.changed_at) : "";
-      return '<a class="feed-item" href="' + esc(H.fragmentUrl(it.name)) + '" target="_blank" rel="noopener">' +
+      return '<a class="feed-item' + (ended ? " ended" : "") + '" href="' + esc(H.fragmentUrl(it.name)) + '" target="_blank" rel="noopener">' +
         '<div class="feed-main">' +
           '<div class="feed-name"><span class="at">@</span>' + esc(H.normalizeName(it.name)) + "</div>" +
           '<div class="feed-meta">' +
@@ -152,25 +179,61 @@
         "</div>" +
         '<div class="feed-side">' +
           '<div class="feed-price' + (it.price == null ? " unknown" : "") + '">' + esc(H.formatTon(it.price)) + "</div>" +
-          '<span class="badge ' + (isAuction ? "auction" : "sale") + '">' +
-            icon(isAuction ? "gavel" : "tag") + (isAuction ? "Auction" : "For sale") + "</span>" +
+          '<span class="badge ' + (ended ? "ended" : isAuction ? "auction" : "sale") + '">' +
+            icon(ended ? "clock" : isAuction ? "gavel" : "tag") +
+            (ended ? "Ended" : isAuction ? "Auction" : "For sale") + "</span>" +
         "</div>" + icon("external", "ext") +
       "</a>";
     }).join("");
+  }
+
+  function applyFeed(data) {
+    var fs = H.feedState(data);
+    state.feed = Array.isArray(data.items) ? data.items : [];
+    state.fetchedAt = data.fetchedAt || null;
+    state.feedStale = fs.stale;
+    state.feedStaleError = fs.error;
+    state.endedHidden = Number(data.endedHidden) || 0;
+    state.feedError = false;
+    state.feedLoaded = true;
+  }
+  function loadCachedFeed() {
+    try {
+      var raw = JSON.parse(localStorage.getItem(FEED_LS_KEY) || "null");
+      if (raw && Array.isArray(raw.items) && raw.items.length) {
+        /* Instant render from last good feed; freshness judged honestly
+           by fetchedAt, then revalidated in the background. */
+        applyFeed(raw);
+        return true;
+      }
+    } catch (e) { /* private mode / corrupt cache */ }
+    return false;
+  }
+  function saveCachedFeed(data) {
+    try {
+      if (data && Array.isArray(data.items) && data.items.length)
+        localStorage.setItem(FEED_LS_KEY, JSON.stringify(data));
+    } catch (e) { /* storage full / private mode */ }
   }
 
   function loadFeed() {
     var btn = $("refreshBtn");
     btn.disabled = true;
     btn.classList.add("spinning");
-    return api("/api/feed").then(function (data) {
-      state.feed = Array.isArray(data.items) ? data.items : [];
-      state.fetchedAt = data.fetchedAt || null;
-      state.feedError = false;
-      state.feedLoaded = true;
+    return api("/api/feed", { timeoutMs: 9000 }).then(function (data) {
+      if (data && data.ok === false && !state.feed.length) throw new Error("feed_down");
+      applyFeed(data);
+      saveCachedFeed(data);
     }).catch(function () {
-      state.feedError = true;
-      state.feedLoaded = true;
+      /* Keep showing last known listings (marked stale) rather than
+         blanking the feed; only hard-error when we have nothing. */
+      if (state.feed.length) {
+        state.feedStale = true;
+        state.feedLoaded = true;
+      } else {
+        state.feedError = true;
+        state.feedLoaded = true;
+      }
     }).then(function () {
       btn.disabled = false;
       btn.classList.remove("spinning");
@@ -232,8 +295,8 @@
           '<div class="watch-desc">' + esc(H.describeWatch(w)) + "</div>" +
           (state.feedLoaded && !state.feedError
             ? '<div class="watch-hit">' + (hits
-                ? hits + (hits === 1 ? " match" : " matches") + " in the current feed"
-                : "No match in the current feed yet") + "</div>"
+                ? hits + (hits === 1 ? " match" : " matches") + (state.feedStale ? " in the last known feed" : " in the current feed")
+                : (state.feedStale ? "No match in the last known feed yet" : "No match in the current feed yet")) + "</div>"
             : "") +
         "</div>" +
         '<button class="del-btn" type="button" data-del="' + i + '" aria-label="Delete watch for ' +
@@ -281,7 +344,7 @@
     var head = $("previewHead"), names = $("previewNames");
     var kw = H.normalizeName($("kwInput").value);
     if (!kw) {
-      head.textContent = "Preview against the current feed";
+      head.textContent = state.feedStale ? "Preview against the last known feed (delayed)" : "Preview against the current feed";
       names.textContent = "Type a keyword to see what would match right now.";
       return;
     }
@@ -298,8 +361,8 @@
     }
     var hits = state.feed.filter(function (it) { return H.matchesWatch(it, v.watch); });
     head.textContent = hits.length
-      ? hits.length + (hits.length === 1 ? " match" : " matches") + " in the current feed"
-      : "No matches in the current feed";
+      ? hits.length + (hits.length === 1 ? " match" : " matches") + (state.feedStale ? " in the last known feed" : " in the current feed")
+      : (state.feedStale ? "No matches in the last known feed" : "No matches in the current feed");
     names.innerHTML = hits.length
       ? hits.slice(0, 5).map(function (it) {
           return "<b>@" + esc(H.normalizeName(it.name)) + "</b> (" + esc(H.formatTon(it.price)) + ")";
@@ -486,6 +549,7 @@
   }
   renderPro();
   syncState();
+  if (loadCachedFeed()) { renderFeed(); renderPreview(); }
   loadFeed();
 
   if ("serviceWorker" in navigator && location.protocol.indexOf("http") === 0) {
