@@ -191,6 +191,36 @@
     return Math.floor(hours / 24) + "d ago";
   }
 
+  var STALE_AFTER_MS = 20 * 60000; /* poll is ~10 min; 2 missed sweeps = delayed */
+
+  function isEnded(item, now) {
+    if (!item || item.status !== "auction") return false;
+    var e = toMs(item.auction_end);
+    return e != null && e <= (now == null ? Date.now() : now);
+  }
+
+  /* Honest freshness from an /api/feed payload. Stale when the server
+     flags it, or when the last successful fetch is older than two poll
+     cycles — never present old listings as current. */
+  function feedState(data, now) {
+    data = data || {};
+    var t = now == null ? Date.now() : now;
+    var fetched = toMs(data.fetchedAt);
+    var ageMs = fetched == null ? null : Math.max(0, t - fetched);
+    var stale = !!data.stale || (ageMs != null && ageMs > STALE_AFTER_MS);
+    return { stale: stale, fetchedAt: fetched, ageMs: ageMs,
+      error: data.error || null };
+  }
+
+  function formatDateTime(ts) {
+    var t = toMs(ts);
+    if (t == null) return "";
+    try {
+      return new Date(t).toLocaleString(undefined,
+        { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+    } catch (e) { return new Date(t).toISOString().slice(0, 16).replace("T", " "); }
+  }
+
   function fragmentUrl(name) {
     return "https://fragment.com/username/" + encodeURIComponent(normalizeName(name));
   }
@@ -208,6 +238,10 @@
     formatTon: formatTon,
     formatCountdown: formatCountdown,
     timeAgo: timeAgo,
+    STALE_AFTER_MS: STALE_AFTER_MS,
+    isEnded: isEnded,
+    feedState: feedState,
+    formatDateTime: formatDateTime,
     fragmentUrl: fragmentUrl
   };
 });

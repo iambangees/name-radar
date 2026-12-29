@@ -15,6 +15,8 @@ const ALERT_CAP = 10;              /* max alert messages per user per run */
 const ENDING_SOON_MS = 2 * 3600000;
 const PRICE_DROP_RATIO = 0.9;      /* alert at >=10% below last alerted price */
 const FEED_CACHE_MS = 120000;
+const FEED_STALE_MS = 20 * 60000;  /* 2 missed 10-min polls = delayed */
+const APITON_TIMEOUT_MS = 6000;    /* never wait ~20s on a dead upstream */
 const APITON_URL = "https://app.apiton.org/v2.Catalog/List";
 const MODES = ["contains", "starts", "ends", "exact"];
 
@@ -263,13 +265,22 @@ function normalizeItem(raw) {
     name_len: raw.name_len != null ? raw.name_len : normalizeName(raw.name).length,
     nft_address: raw.nft_address || null };
 }
-async function fetchCatalog(env, limit, fetchFn) {
+async function fetchCatalog(env, limit, fetchFn, timeoutMs) {
   const headers = { "content-type": "application/json" };
   if (env.APITON_KEY) headers["Authorization"] = "Bearer " + env.APITON_KEY;
-  const r = await (fetchFn || fetch)(APITON_URL, {
-    method: "POST", headers,
-    body: JSON.stringify({ kind: "username", statuses: ["auction", "sale"],
-      sort: "changed", limit: limit || 500 }) });
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs || APITON_TIMEOUT_MS) : null;
+  let r;
+  try {
+    r = await (fetchFn || fetch)(APITON_URL, {
+      method: "POST", headers, signal: ctrl ? ctrl.signal : undefined,
+      body: JSON.stringify({ kind: "username", statuses: ["auction", "sale"],
+        sort: "changed", limit: limit || 500 }) });
+  } catch (e) {
+    if (e && (e.name === "AbortError" || /abort/i.test(String(e.message || e))))
+      throw new Error("apiton timeout after " + (timeoutMs || APITON_TIMEOUT_MS) + "ms");
+    throw e;
+  } finally { if (timer) clearTimeout(timer); }
   if (!r.ok) throw new Error("apiton HTTP " + r.status);
   const data = await r.json();
   const rawItems = Array.isArray(data) ? data :
@@ -277,6 +288,42 @@ async function fetchCatalog(env, limit, fetchFn) {
       (data.data && data.data.items))) || null;
   if (!Array.isArray(rawItems)) throw new Error("apiton response shape unexpected");
   return rawItems.map(normalizeItem).filter(Boolean);
+}
+
+/* ---------- feed health ---------- */
+async function getFeedHealth(env) {
+  if (!env.RADAR_KV) return null;
+  const raw = await env.RADAR_KV.get("feed:health");
+  if (!raw) return null;
+  try { return JSON.parse(raw); } catch { return null; }
+}
+async function recordFeedHealth(env, ok, error, now) {
+  if (!env.RADAR_KV) return null;
+  const prev = (await getFeedHealth(env)) || {};
+  const t = now || Date.now();
+  const health = ok
+    ? { lastSuccessAt: t, lastError: null, lastErrorAt: prev.lastErrorAt || null,
+        recoveredFrom: prev.lastError ? (prev.lastSuccessAt || prev.lastErrorAt || null) : null }
+    : { lastSuccessAt: prev.lastSuccessAt || null,
+        lastError: String(error || "unknown"), lastErrorAt: t };
+  await env.RADAR_KV.put("feed:health", JSON.stringify(health));
+  return health;
+}
+function feedIsDelayed(health, now) {
+  if (!health) return false;
+  const t = now || Date.now();
+  if (health.lastError && (!health.lastSuccessAt ||
+      (health.lastErrorAt || 0) > health.lastSuccessAt)) return true;
+  return !!health.lastSuccessAt && t - health.lastSuccessAt > FEED_STALE_MS;
+}
+async function feedDelayNote(env, now) {
+  const health = await getFeedHealth(env);
+  if (!feedIsDelayed(health, now)) return "";
+  const since = health.lastSuccessAt
+    ? " Last successful check: " + new Date(health.lastSuccessAt).toISOString().slice(0, 16).replace("T", " ") + " UTC."
+    : "";
+  return "\n\n⚠️ Listing feed delayed: the data source is not answering, so alerts are paused " +
+    "until it recovers. Your watches are safe and checking resumes automatically." + since;
 }
 
 /* ---------- alerts ---------- */
@@ -311,6 +358,9 @@ function formatAlert(item, watch, match, eventTypes, opts) {
   lines.push("Why: " + match.why + " (" + match.matchType + " match, watch: " +
     describeWatch(watch) + ")");
   lines.push("https://fragment.com/username/" + item.name);
+  if (opts.feedDelayed)
+    lines.push("⚠️ Note: the listing feed was delayed before this check, so this may have " +
+      "appeared earlier. Verify on Fragment before bidding.");
   if (opts.delayed)
     lines.push("⏳ Delayed alert — Free plan alerts arrive 6 hours late. " +
       "Pro (100⭐/30 days) alerts on the next check: /pro");
@@ -326,9 +376,17 @@ async function runPoll(env, opts) {
     capped: 0, error: null };
   if (!env.RADAR_KV) { stats.error = "no-kv"; return stats; }
   let items = opts.items || null;
+  let feedDelayed = false;
   if (!items) {
-    try { items = await fetchCatalog(env, 500, opts.fetchFn); }
-    catch (e) { items = []; stats.error = String(e && e.message || e); }
+    const prevHealth = await getFeedHealth(env);
+    try {
+      items = await fetchCatalog(env, 500, opts.fetchFn);
+      feedDelayed = feedIsDelayed(prevHealth, now);
+      await recordFeedHealth(env, true, null, now);
+    } catch (e) {
+      items = []; stats.error = String(e && e.message || e);
+      await recordFeedHealth(env, false, stats.error, now);
+    }
   }
   stats.items = items.length;
   const list = await env.RADAR_KV.list({ prefix: "user:" });
@@ -396,7 +454,7 @@ async function runPoll(env, opts) {
         dirty = true;
         if (!fresh.length) continue;
         const text = formatAlert(item, watch, match, fresh,
-          { now, delayed: !pro, prevPrice: seen ? seen.price : null });
+          { now, delayed: !pro, feedDelayed, prevPrice: seen ? seen.price : null });
         if (texts.length < ALERT_CAP) texts.push(text);
         else cappedNames.push("@" + item.name);
       }
@@ -448,7 +506,8 @@ async function handleMessage(env, msg) {
       "Set a keyword watch and get alerted when a matching name is listed, " +
       "drops in price, or an auction is about to end.\n\n" + PLANS_TEXT +
       "\n\nTry: /watch crypto starts max 50 similar\n" +
-      "Listings data: apiton on-chain indexer (Fragment has no public API).",
+      "Listings data: apiton on-chain indexer (Fragment has no public API)." +
+      await feedDelayNote(env),
       appButton());
   }
   if (cmd === "/help") {
@@ -473,7 +532,7 @@ async function handleMessage(env, msg) {
       (isPro(user)
         ? "Pro alerts land on the next check (every ~10 min)."
         : "Free alerts are delayed 6 hours. Pro (100⭐/30 days) alerts on the next check — /pro") +
-      "\n/mywatches to review.", appButton());
+      "\n/mywatches to review." + await feedDelayNote(env), appButton());
   }
   if (cmd === "/mywatches") {
     const user = await getUser(env, uid);
@@ -484,7 +543,7 @@ async function handleMessage(env, msg) {
     return send(env, chatId,
       "📡 Your watches (" + user.watches.length + "/" + watchLimit(user) + ", " +
       (isPro(user) ? "Pro" : "Free — alerts delayed 6h") + "):\n" + lines.join("\n") +
-      "\n\nDelete one with /del <n>, e.g. /del 1", appButton());
+      "\n\nDelete one with /del <n>, e.g. /del 1" + await feedDelayNote(env), appButton());
   }
   if (cmd === "/del") {
     const arg = text.split(/\s+/)[1];
@@ -538,7 +597,54 @@ async function handleUpdate(env, update) {
 }
 
 /* ---------- Mini App feed ---------- */
-async function getFeed(env, opts) {
+function feedPayload(cached, now, extra) {
+  const ageMs = Math.max(0, now - cached.at);
+  const live = [], ended = [];
+  for (const i of cached.items || []) {
+    const endMs = parseTimeMs(i.auction_end);
+    if (i.status === "auction" && endMs && endMs <= now) ended.push(i);
+    else live.push(i);
+  }
+  const stale = ageMs > FEED_STALE_MS || !!(extra && extra.stale);
+  return Object.assign({
+    ok: true, items: live, source: "apiton", cached: true,
+    fetchedAt: new Date(cached.at).toISOString(), ageMs,
+    stale, endedHidden: ended.length,
+    error: stale ? (cached.lastError
+      ? "Listing feed unavailable (" + cached.lastError + ")"
+      : "Listing feed delayed") : null
+  }, extra && extra.cached === false ? { cached: false } : {});
+}
+async function refreshFeedCache(env, opts) {
+  opts = opts || {};
+  const now = opts.now || Date.now();
+  const iso = v => { const t = parseTimeMs(v);
+    return t ? new Date(t).toISOString() : null; };
+  try {
+    const items = (await fetchCatalog(env, 30, opts.fetchFn)).map(i => ({
+      name: i.name, status: i.status, price: i.price,
+      auction_end: iso(i.auction_end), changed_at: iso(i.changed_at) }));
+    const cached = { at: now, items, lastError: null, lastErrorAt: null };
+    if (env.RADAR_KV)
+      await env.RADAR_KV.put("feed:cache", JSON.stringify(cached));
+    await recordFeedHealth(env, true, null, now);
+    return cached;
+  } catch (e) {
+    const msg = String(e && e.message || e);
+    await recordFeedHealth(env, false, msg, now);
+    if (env.RADAR_KV && opts.cached) {
+      const kept = Object.assign({}, opts.cached,
+        { lastError: msg, lastErrorAt: now });
+      await env.RADAR_KV.put("feed:cache", JSON.stringify(kept));
+      return kept;
+    }
+    throw e;
+  }
+}
+/* Stale-while-revalidate: a cached feed answers instantly (never a ~20s
+   wait on a dead upstream); refresh happens in the background via ctx,
+   or inline only when forced / no cache exists (6s apiton timeout). */
+async function getFeed(env, opts, ctx) {
   opts = opts || {};
   const now = opts.now || Date.now();
   let cached = null;
@@ -546,24 +652,32 @@ async function getFeed(env, opts) {
     const raw = await env.RADAR_KV.get("feed:cache");
     if (raw) { try { cached = JSON.parse(raw); } catch { cached = null; } }
   }
-  if (cached && now - cached.at < FEED_CACHE_MS)
-    return { ok: true, items: cached.items, source: "apiton", cached: true };
+  if (cached && Array.isArray(cached.items)) {
+    const ageMs = now - cached.at;
+    if (ageMs < FEED_CACHE_MS && !opts.force)
+      return feedPayload(cached, now);
+    if (!opts.force) {
+      const refresh = refreshFeedCache(env, Object.assign({}, opts, { cached }))
+        .catch(() => null);
+      if (ctx && ctx.waitUntil) ctx.waitUntil(refresh);
+      else if (opts.awaitRefresh) await refresh;
+      return feedPayload(cached, now);
+    }
+    try {
+      const fresh = await refreshFeedCache(env, Object.assign({}, opts, { cached }));
+      return feedPayload(fresh, now,
+        fresh.lastError ? { stale: true } : { cached: false });
+    } catch (e) {
+      return feedPayload(cached, now, { stale: true });
+    }
+  }
   try {
-    /* timestamps normalized to ISO so clients can Date.parse them
-       whether apiton sends epoch seconds, ms or ISO strings */
-    const iso = v => { const t = parseTimeMs(v);
-      return t ? new Date(t).toISOString() : null; };
-    const items = (await fetchCatalog(env, 30, opts.fetchFn)).map(i => ({
-      name: i.name, status: i.status, price: i.price,
-      auction_end: iso(i.auction_end), changed_at: iso(i.changed_at) }));
-    if (env.RADAR_KV)
-      await env.RADAR_KV.put("feed:cache", JSON.stringify({ at: now, items }));
-    return { ok: true, items, source: "apiton", cached: false };
+    const fresh = await refreshFeedCache(env, opts);
+    return feedPayload(fresh, now, { cached: false });
   } catch (e) {
-    const error = "Listing feed unavailable (" + String(e && e.message || e) + ")";
-    if (cached) return { ok: true, items: cached.items, source: "apiton",
-      cached: true, stale: true, error };
-    return { ok: false, items: [], source: "apiton", error };
+    return { ok: false, items: [], source: "apiton", stale: true,
+      fetchedAt: null, endedHidden: 0,
+      error: "Listing feed unavailable (" + String(e && e.message || e) + ")" };
   }
 }
 
@@ -604,7 +718,8 @@ export default {
       return json({ ok: true });
     }
     if (url.pathname === "/api/feed" && req.method === "GET") {
-      return json(await getFeed(env));
+      return json(await getFeed(env,
+        { force: url.searchParams.get("refresh") === "1" }, ctx));
     }
     if (url.pathname.startsWith("/api/") && req.method === "POST") {
       if (!env.RADAR_KV) return json({ ok: false, error: "Storage unavailable." }, 503);
@@ -646,5 +761,6 @@ export default {
 export const _test = { handleMessage, handleUpdate, validateInitData,
   matchesWatch, editDistance, validateWatch, parseWatchCommand, describeWatch,
   addWatch, deleteWatch, getUser, putUser, isPro, grantPro, runPoll,
-  fetchCatalog, getFeed, formatAlert, parseTimeMs, normalizeItem,
+  fetchCatalog, getFeed, refreshFeedCache, getFeedHealth, recordFeedHealth,
+  feedIsDelayed, feedDelayNote, formatAlert, parseTimeMs, normalizeItem,
   PRO_STARS, FREE_LIMIT, PRO_LIMIT, FREE_DELAY_MS, ALERT_CAP };

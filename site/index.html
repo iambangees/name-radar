@@ -106,6 +106,12 @@ select{background:var(--bg2);border:1px solid var(--line);color:var(--text);bord
 @keyframes spin{to{transform:rotate(360deg)}}
 .feed-status{font-size:13px;color:var(--faint);margin-bottom:12px;display:flex;gap:6px;align-items:center}
 .feed-status .icon{width:14px;height:14px}
+.feed-banner{display:none;gap:10px;align-items:flex-start;border:1px solid rgba(255,182,72,.55);
+  background:rgba(255,182,72,.1);color:#ffd9a0;border-radius:14px;padding:13px 15px;
+  font-size:14px;margin-bottom:12px}
+.feed-banner.on{display:flex}
+.feed-banner .icon{width:18px;height:18px;flex:none;margin-top:1px;color:var(--amber)}
+.feed-banner b{color:var(--amber)}
 .feed-list{display:grid;gap:10px}
 .feed-item{display:flex;align-items:center;gap:12px;background:linear-gradient(180deg,var(--card2),var(--card));
   border:1px solid var(--line);border-radius:14px;padding:13px 15px;text-decoration:none;color:var(--text);
@@ -124,6 +130,8 @@ select{background:var(--bg2);border:1px solid var(--line);color:var(--text);bord
 .badge .icon{width:11px;height:11px}
 .badge.auction{background:rgba(255,182,72,.14);color:var(--amber);border:1px solid rgba(255,182,72,.4)}
 .badge.sale{background:rgba(79,216,232,.12);color:var(--cyan);border:1px solid rgba(79,216,232,.38)}
+.badge.ended{background:rgba(255,122,122,.12);color:var(--danger);border:1px solid rgba(255,122,122,.4)}
+.feed-item.ended{opacity:.55}
 .feed-item .ext{width:16px;height:16px;color:var(--faint)}
 .state{border:1px dashed var(--line2);border-radius:14px;padding:26px 18px;text-align:center;color:var(--muted)}
 .state .icon{width:30px;height:30px;margin:0 auto 10px;color:var(--faint)}
@@ -316,6 +324,7 @@ footer .limits .icon{width:14px;height:14px;flex:none;margin-top:3px;color:var(-
       </select>
       <button class="btn refresh-btn" id="refreshBtn" type="button"><span class="icon" data-icon="refresh"></span>Refresh</button>
     </div>
+    <div class="feed-banner" id="feedBanner" role="alert"></div>
     <div class="feed-status" id="feedStatus" aria-live="polite"><span class="icon" data-icon="clock"></span><span>Loading the latest listings…</span></div>
     <div class="feed-list" id="feedList">
       <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>

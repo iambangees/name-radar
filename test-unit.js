@@ -81,5 +81,17 @@ ok(H.timeAgo(now - 5 * 6e4, now) === "5m ago", "timeAgo minutes");
 ok(H.timeAgo(now - 2 * 36e5, now) === "2h ago", "timeAgo hours");
 ok(H.timeAgo(now - 3 * 864e5, now) === "3d ago", "timeAgo days");
 
+/* feed freshness / ended */
+ok(H.isEnded({ status: "auction", auction_end: now - 1000 }, now), "isEnded past auction");
+ok(!H.isEnded({ status: "auction", auction_end: now + 36e5 }, now), "isEnded live auction false");
+ok(!H.isEnded({ status: "sale", auction_end: now - 1000 }, now), "isEnded sale never ended");
+ok(H.feedState({ stale: true, fetchedAt: new Date(now).toISOString() }, now).stale,
+  "feedState server stale flag honoured");
+ok(H.feedState({ fetchedAt: new Date(now - 43 * 36e5).toISOString() }, now).stale,
+  "feedState 43h-old feed is stale even without flag");
+ok(!H.feedState({ fetchedAt: new Date(now - 5 * 6e4).toISOString() }, now).stale,
+  "feedState 5m-old feed is fresh");
+ok(H.formatDateTime(now).length > 5, "formatDateTime renders");
+
 console.log(`\n${pass}/${pass + fail} unit tests passed`);
 process.exit(fail ? 1 : 0);

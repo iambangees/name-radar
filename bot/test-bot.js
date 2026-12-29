@@ -215,14 +215,36 @@ const NOW = Date.now();
   apitonItems = [{ name: "gold", status: "sale", price: 5 }];
   j = await (await worker.fetch(req("/api/feed"), e)).json();
   ok("feed served from 120s KV cache", j.cached === true && j.items[0].name === "crypto");
-  /* expire cache, apiton down -> stale */
+  ok("feed carries fetchedAt + stale=false when fresh",
+    !!j.fetchedAt && j.stale === false && j.endedHidden === 0);
+  /* expire cache past stale threshold, apiton down -> SWR instant stale */
   const cache = JSON.parse(await kv.get("feed:cache"));
-  cache.at = Date.now() - 121000;
+  cache.at = Date.now() - 43 * 3600000;
   await kv.put("feed:cache", JSON.stringify(cache));
   apitonFails = true;
+  const t0 = Date.now();
   j = await (await worker.fetch(req("/api/feed"), e)).json();
-  ok("feed serves stale cache on apiton failure",
-    j.items.length === 1 && j.stale === true && !!j.error);
+  ok("feed serves stale cache instantly on apiton failure (SWR, no upstream wait)",
+    j.items.length === 1 && j.stale === true && !!j.error &&
+    !!j.fetchedAt && Date.now() - t0 < 2000);
+  j = await (await worker.fetch(req("/api/feed?refresh=1"), e)).json();
+  ok("forced refresh failure keeps stale cache + error",
+    j.items.length === 1 && j.stale === true && /unavailable/.test(j.error || ""));
+  ok("feed health recorded as delayed",
+    _test.feedIsDelayed(await _test.getFeedHealth(e)) === true &&
+    (await _test.feedDelayNote(e)).includes("Listing feed delayed"));
+  /* ended auctions hidden, live kept */
+  const cache2 = JSON.parse(await kv.get("feed:cache"));
+  cache2.at = Date.now();
+  cache2.items = [
+    { name: "endedone", status: "auction", price: 5,
+      auction_end: new Date(Date.now() - 3600000).toISOString(), changed_at: null },
+    { name: "liveone", status: "auction", price: 7,
+      auction_end: new Date(Date.now() + 3600000).toISOString(), changed_at: null }];
+  await kv.put("feed:cache", JSON.stringify(cache2));
+  j = await (await worker.fetch(req("/api/feed"), e)).json();
+  ok("ended auctions hidden from feed, counted honestly",
+    j.items.length === 1 && j.items[0].name === "liveone" && j.endedHidden === 1);
   const e2 = env(mockKV());
   j = await (await worker.fetch(req("/api/feed"), e2)).json();
   ok("feed empty + error when no cache and apiton down",

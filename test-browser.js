@@ -154,6 +154,9 @@ async function intercept(page, feedHandler) {
 
   /* API down: honest error state, no fake listings (fresh page, both bases 500) */
   const page2 = await browser.newPage();
+  await page2.evaluateOnNewDocument(() => {
+    try { localStorage.removeItem("nameradar.feed.v1"); } catch (e) {}
+  });
   await page2.setViewport({ width: 420, height: 900 });
   await intercept(page2, req => req.respond({
     status: 500, contentType: "application/json",
@@ -165,6 +168,42 @@ async function intercept(page, feedHandler) {
     el.innerText.includes("could not reach the feed") && !el.querySelector(".feed-item")),
     "API-down shows honest error, zero listings");
   await page2.close();
+
+  /* stale feed: banner + last-updated + ended marked, never shown as current */
+  const page3 = await browser.newPage();
+  await page3.setViewport({ width: 420, height: 900 });
+  await page3.evaluateOnNewDocument(() => {
+    try { localStorage.removeItem("nameradar.feed.v1"); } catch (e) {}
+  });
+  const staleFixture = {
+    ok: true, stale: true, endedHidden: 2,
+    fetchedAt: new Date(Date.now() - 43 * 3600000).toISOString(),
+    error: "Listing feed unavailable (apiton HTTP 522)",
+    items: [
+      { name: "stalefixture_live", status: "sale", price: 10,
+        auction_end: null, changed_at: new Date(Date.now() - 43 * 3600000).toISOString() },
+      { name: "stalefixture_ended", status: "auction", price: 5,
+        auction_end: new Date(Date.now() - 3600000).toISOString(),
+        changed_at: new Date(Date.now() - 43 * 3600000).toISOString() }
+    ]
+  };
+  await intercept(page3, req => req.respond({
+    status: 200, contentType: "application/json",
+    headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify(staleFixture)
+  }));
+  await page3.goto(url, { waitUntil: "networkidle0" });
+  await page3.waitForSelector(".feed-item", { timeout: 8000 });
+  ok(await page3.$eval("#feedBanner", el =>
+    el.classList.contains("on") && el.innerText.includes("Feed delayed") &&
+    el.innerText.includes("last known listings")), "stale banner with last-known wording");
+  ok(await page3.$eval("#feedStatus", el =>
+    el.textContent.includes("feed delayed") &&
+    !el.textContent.includes("checked every ~10 min") &&
+    el.textContent.includes("2 ended auction(s) hidden")),
+    "stale status honest, no cadence claim, ended count shown");
+  ok(await page3.$$eval(".badge", els =>
+    els.some(e => e.textContent.includes("Ended"))), "ended auction marked Ended");
+  await page3.close();
 
   ok(errors.length === 0, "no page errors" + (errors.length ? ": " + errors.join("; ") : ""));
   await browser.close(); server.close();
