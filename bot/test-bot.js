@@ -20,7 +20,17 @@ function mockKV() {
 /* Telegram sends recorded; apiton behaviour switchable per test. */
 const sent = [];
 let apitonItems = [], apitonFails = false;
+let usernameItems = {}, usernameFails = 0; /* name -> response; fails = first N calls 503 */
+const usernameCalls = [];
 global.fetch = async (url, opts) => {
+  if (String(url).includes("v2.Nft/Username")) {
+    const name = JSON.parse(opts.body).username;
+    usernameCalls.push(name);
+    if (usernameFails > 0) { usernameFails--;
+      return { ok: false, status: 503, json: async () => ({}) }; }
+    return { ok: true, status: 200,
+      json: async () => usernameItems[name] || { status: "available" } };
+  }
   if (String(url).includes("app.apiton.org")) {
     if (apitonFails) return { ok: false, status: 503, json: async () => ({}) };
     return { ok: true, status: 200, json: async () => ({ items: apitonItems }) };
@@ -391,6 +401,70 @@ const NOW = Date.now();
   const many = await _test.addWatch(e, "201", { keyword: "gold" });
   const many2 = await _test.addWatch(e, "201", { keyword: "silver" });
   ok("pro user exceeds free watch limit", many.ok && many2.ok);
+}
+
+/* ---- exact-watch fallback during catalog outage ---- */
+{
+  ok("normalizeUsernameItem auction uses last bid + end",
+    (() => { const i = _test.normalizeUsernameItem("goldname",
+      { status: "auction", address: "EQx",
+        auction: { end_time: "2027-01-01T00:00:00Z",
+          last_bid: { amount: 55, time: "2026-12-31T00:00:00Z" },
+          next_min_bid: 60 } });
+      return i.price === 55 && i.status === "auction" &&
+        i.auction_end === "2027-01-01T00:00:00Z"; })());
+  ok("normalizeUsernameItem sale / jetton / unlisted",
+    _test.normalizeUsernameItem("goldname",
+      { status: "sale", sale: { price: 7.5 } }).price === 7.5 &&
+    _test.normalizeUsernameItem("goldname",
+      { status: "sale", sale: { price: 100, currency: "USD₮" } }).price === null &&
+    _test.normalizeUsernameItem("goldname", { status: "available" }) === null &&
+    _test.normalizeUsernameItem("goldname", { status: "unavailable" }) === null);
+
+  const kv = mockKV(), e = env(kv); sent.length = 0; usernameCalls.length = 0;
+  await _test.putUser(e, "300", { proUntil: NOW + 86400000, seen: {}, pending: [],
+    watches: [W({ id: "a", keyword: "goldname", mode: "exact" }),
+              W({ id: "b", keyword: "crypto", mode: "contains" })] });
+  usernameItems = { goldname: { status: "sale", sale: { price: 33 } } };
+  apitonFails = true; usernameFails = 1; /* first attempt 503 -> retry succeeds */
+  let stats = await _test.runPoll(e, { now: NOW, gapMs: 0 });
+  ok("catalog down: exact watch checked directly (retry), alert sent",
+    stats.alerts === 1 && stats.fallback.checked === 1 &&
+    stats.fallback.attempts === 2 && usernameCalls.join() === "goldname,goldname" &&
+    alerts()[0].body.text.includes("@goldname") &&
+    alerts()[0].body.text.includes("33 TON") &&
+    alerts()[0].body.text.includes("checked directly"));
+  ok("contains watch not fallback-checked, no invented alert",
+    !usernameCalls.includes("crypto") && alerts().length === 1);
+  stats = await _test.runPoll(e, { now: NOW + 600000, gapMs: 0 });
+  ok("fallback dedupes like catalog", stats.alerts === 0);
+  const note = await _test.feedDelayNote(e);
+  ok("bot note: exact still checked, keyword waits",
+    note.includes("Exact-name watches are still checked directly") &&
+    note.includes("similar-name watches wait"));
+  apitonFails = false; usernameItems = {};
+
+  /* cap + rotation + budget */
+  const kv2 = mockKV(), e2 = env(kv2); usernameCalls.length = 0;
+  const watches = Array.from({ length: 15 }, (_, i) =>
+    W({ id: "w" + i, keyword: "name" + String(i).padStart(2, "0"), mode: "exact" }));
+  await _test.putUser(e2, "301", { proUntil: NOW + 86400000, seen: {},
+    pending: [], watches });
+  apitonFails = true;
+  stats = await _test.runPoll(e2, { now: NOW, gapMs: 0 });
+  const firstBatch = usernameCalls.slice();
+  ok("fallback capped per run", firstBatch.length === 12 &&
+    stats.fallback.skipped === 3);
+  usernameCalls.length = 0;
+  await _test.runPoll(e2, { now: NOW + 600000, gapMs: 0 });
+  ok("fallback cursor rotates to unchecked names",
+    usernameCalls.includes("name12") && usernameCalls.includes("name14"));
+  apitonFails = false;
+  const fb = await _test.runExactFallback(e2,
+    [{ uid: "301", user: await _test.getUser(e2, "301") }],
+    { now: NOW, gapMs: 0, budget: 1 });
+  ok("daily budget stops attempts honestly",
+    fb.attempts <= 1 && fb.budgetExhausted === true);
 }
 
 /* ---- health + setup guard ---- */

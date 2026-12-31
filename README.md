@@ -31,7 +31,9 @@ Listing data comes from the public [apiton](https://apiton.org) API, an
 on-chain indexer of the Telegram username NFT collection on TON. Prices
 are read from each item's auction or sale contract (or its Fragment
 listing) and are shown with their source. Fragment itself offers no
-public API. Always verify price and status on Fragment before bidding —
+public API. If the catalog feed is delayed, exact-name watches are
+still checked directly one by one; keyword and similar-name watches
+wait for the catalog, and the bot and site say so. Always verify price and status on Fragment before bidding —
 auctions move fast and a check is a snapshot, not a guarantee.
 
 ## Tech

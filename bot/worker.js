@@ -18,6 +18,17 @@ const FEED_CACHE_MS = 120000;
 const FEED_STALE_MS = 20 * 60000;  /* 2 missed 10-min polls = delayed */
 const APITON_TIMEOUT_MS = 6000;    /* never wait ~20s on a dead upstream */
 const APITON_URL = "https://app.apiton.org/v2.Catalog/List";
+const APITON_USERNAME_URL = "https://app.apiton.org/v2.Nft/Username";
+/* Exact-watch fallback (catalog outage): check exact names one-by-one
+   via the live single-item endpoint. Anonymous quota is 1 req/s and
+   10k/month, so: sequential with >1s spacing, capped names per run
+   (rotating cursor so every exact watch gets turns), one retry, and a
+   hard daily attempt budget. Contains/starts/ends/similar watches
+   cannot be checked this way and wait for the catalog — labelled so. */
+const EXACT_FALLBACK_CAP = 12;         /* names per poll run */
+const EXACT_FALLBACK_DAILY_BUDGET = 200; /* attempts/day, retries included */
+const EXACT_FALLBACK_TIMEOUT_MS = 12000;
+const EXACT_FALLBACK_GAP_MS = 1100;
 const MODES = ["contains", "starts", "ends", "exact"];
 
 function json(o, status) {
@@ -290,6 +301,115 @@ async function fetchCatalog(env, limit, fetchFn, timeoutMs) {
   return rawItems.map(normalizeItem).filter(Boolean);
 }
 
+/* Single live item (v2.Nft/Username). Returns a catalog-shaped item,
+   or null when the name is not listed (available/unavailable).
+   Auction price = current highest bid, else next minimum bid, else
+   the configured start minimum — never invented. Jetton-priced sales
+   keep price null (not a TON price). */
+function normalizeUsernameItem(name, data) {
+  if (!data || typeof data !== "object") throw new Error("apiton response shape unexpected");
+  const status = data.status;
+  if (status === "available" || status === "unavailable" || status === "not_listed")
+    return null;
+  if (status === "auction") {
+    const a = data.auction || {};
+    const price = a.last_bid && Number.isFinite(Number(a.last_bid.amount))
+      ? Number(a.last_bid.amount)
+      : Number.isFinite(Number(a.next_min_bid)) ? Number(a.next_min_bid)
+      : a.config && Number.isFinite(Number(a.config.start_min_bid))
+        ? Number(a.config.start_min_bid) : null;
+    return { name: normalizeName(name), status: "auction", price,
+      price_source: "chain", auction_end: a.end_time || null,
+      changed_at: (a.last_bid && a.last_bid.time) || null,
+      name_len: normalizeName(name).length, nft_address: data.address || null };
+  }
+  if (status === "sale") {
+    const s = data.sale || {};
+    return { name: normalizeName(name), status: "sale",
+      price: !s.currency && Number.isFinite(Number(s.price)) ? Number(s.price) : null,
+      price_source: "chain", auction_end: null, changed_at: null,
+      name_len: normalizeName(name).length, nft_address: data.address || null };
+  }
+  throw new Error("apiton username status unexpected: " + String(status));
+}
+async function fetchUsernameOnce(env, name, fetchFn, timeoutMs) {
+  const headers = { "content-type": "application/json" };
+  if (env.APITON_KEY) headers["Authorization"] = "Bearer " + env.APITON_KEY;
+  const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+  let r;
+  try {
+    r = await (fetchFn || fetch)(APITON_USERNAME_URL, {
+      method: "POST", headers, signal: ctrl ? ctrl.signal : undefined,
+      body: JSON.stringify({ username: normalizeName(name) }) });
+  } catch (e) {
+    if (e && (e.name === "AbortError" || /abort/i.test(String(e.message || e))))
+      throw new Error("apiton username timeout after " + timeoutMs + "ms");
+    throw e;
+  } finally { if (timer) clearTimeout(timer); }
+  if (!r.ok) throw new Error("apiton username HTTP " + r.status);
+  return normalizeUsernameItem(name, await r.json());
+}
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+/* Check exact-watch names during a catalog outage. users: [{uid,user}].
+   opts: { now, fetchFn, gapMs, cap, budget } for tests. */
+async function runExactFallback(env, users, opts) {
+  opts = opts || {};
+  const now = opts.now || Date.now();
+  const out = { items: [], checked: 0, found: 0, errors: 0, attempts: 0,
+    skipped: 0, budgetExhausted: false };
+  const names = [...new Set(users.flatMap(({ user }) =>
+    (user.watches || []).filter(w => w.mode === "exact")
+      .map(w => normalizeName(w.keyword))).filter(n => n.length >= 4))].sort();
+  /* names <4 chars: endpoint requires 4-128; they wait for catalog */
+  out.skipped = users.reduce((n, { user }) => n + (user.watches || [])
+    .filter(w => w.mode === "exact" && normalizeName(w.keyword).length < 4).length, 0);
+  if (!names.length) return out;
+  const cap = opts.cap || EXACT_FALLBACK_CAP;
+  let batch = names;
+  if (names.length > cap) {
+    let cursor = 0;
+    if (env.RADAR_KV) {
+      cursor = Number(await env.RADAR_KV.get("fallback:cursor")) || 0;
+      await env.RADAR_KV.put("fallback:cursor",
+        String((cursor + cap) % names.length));
+    }
+    batch = Array.from({ length: cap }, (_, i) => names[(cursor + i) % names.length]);
+    out.skipped += names.length - cap;
+  }
+  const budgetKey = "fallback:budget:" + new Date(now).toISOString().slice(0, 10);
+  let used = env.RADAR_KV ? Number(await env.RADAR_KV.get(budgetKey)) || 0 : 0;
+  const budget = opts.budget || EXACT_FALLBACK_DAILY_BUDGET;
+  const gap = opts.gapMs == null ? EXACT_FALLBACK_GAP_MS : opts.gapMs;
+  for (const name of batch) {
+    let item = null, done = false;
+    for (let attempt = 0; attempt < 2 && !done; attempt++) {
+      if (used >= budget) { out.budgetExhausted = true; break; }
+      if (out.attempts > 0 && gap > 0) await sleep(gap);
+      used++; out.attempts++;
+      try {
+        item = await fetchUsernameOnce(env, name, opts.fetchFn,
+          opts.timeoutMs || EXACT_FALLBACK_TIMEOUT_MS);
+        done = true;
+      } catch (e) { if (attempt === 1) out.errors++; }
+    }
+    if (out.budgetExhausted && !done) { out.skipped++; continue; }
+    out.checked++;
+    if (item) { out.items.push(item); out.found++; }
+  }
+  if (env.RADAR_KV)
+    await env.RADAR_KV.put(budgetKey, String(used), { expirationTtl: 172800 });
+  /* record fallback health alongside catalog health for honest notes */
+  if (env.RADAR_KV) {
+    const health = (await getFeedHealth(env)) || {};
+    health.fallback = { at: now, checked: out.checked, found: out.found,
+      errors: out.errors, skipped: out.skipped,
+      budgetExhausted: out.budgetExhausted };
+    await env.RADAR_KV.put("feed:health", JSON.stringify(health));
+  }
+  return out;
+}
+
 /* ---------- feed health ---------- */
 async function getFeedHealth(env) {
   if (!env.RADAR_KV) return null;
@@ -303,9 +423,11 @@ async function recordFeedHealth(env, ok, error, now) {
   const t = now || Date.now();
   const health = ok
     ? { lastSuccessAt: t, lastError: null, lastErrorAt: prev.lastErrorAt || null,
-        recoveredFrom: prev.lastError ? (prev.lastSuccessAt || prev.lastErrorAt || null) : null }
+        recoveredFrom: prev.lastError ? (prev.lastSuccessAt || prev.lastErrorAt || null) : null,
+        fallback: prev.fallback || null }
     : { lastSuccessAt: prev.lastSuccessAt || null,
-        lastError: String(error || "unknown"), lastErrorAt: t };
+        lastError: String(error || "unknown"), lastErrorAt: t,
+        fallback: prev.fallback || null };
   await env.RADAR_KV.put("feed:health", JSON.stringify(health));
   return health;
 }
@@ -322,8 +444,15 @@ async function feedDelayNote(env, now) {
   const since = health.lastSuccessAt
     ? " Last successful check: " + new Date(health.lastSuccessAt).toISOString().slice(0, 16).replace("T", " ") + " UTC."
     : "";
-  return "\n\n⚠️ Listing feed delayed: the data source is not answering, so alerts are paused " +
-    "until it recovers. Your watches are safe and checking resumes automatically." + since;
+  const fb = health.fallback;
+  const fbWorking = fb && Date.now() - fb.at < 3600000 && fb.checked > 0;
+  return "\n\n⚠️ Listing feed delayed: the catalog is not answering. " +
+    (fbWorking
+      ? "Exact-name watches are still checked directly each run; contains/starts/ends " +
+        "and similar-name watches wait until the catalog recovers. "
+      : "Exact-name watches are checked directly each run when the source answers; " +
+        "contains/starts/ends and similar-name watches wait until the catalog recovers. ") +
+    "Your watches are safe and full checking resumes automatically." + since;
 }
 
 /* ---------- alerts ---------- */
@@ -358,7 +487,10 @@ function formatAlert(item, watch, match, eventTypes, opts) {
   lines.push("Why: " + match.why + " (" + match.matchType + " match, watch: " +
     describeWatch(watch) + ")");
   lines.push("https://fragment.com/username/" + item.name);
-  if (opts.feedDelayed)
+  if (opts.viaFallback)
+    lines.push("⚠️ Note: the listing catalog is delayed, so this exact name was checked " +
+      "directly. Verify on Fragment before bidding.");
+  else if (opts.feedDelayed)
     lines.push("⚠️ Note: the listing feed was delayed before this check, so this may have " +
       "appeared earlier. Verify on Fragment before bidding.");
   if (opts.delayed)
@@ -373,10 +505,14 @@ async function runPoll(env, opts) {
   opts = opts || {};
   const now = opts.now || Date.now();
   const stats = { users: 0, items: 0, alerts: 0, queued: 0, delivered: 0,
-    capped: 0, error: null };
+    capped: 0, error: null, fallback: null };
   if (!env.RADAR_KV) { stats.error = "no-kv"; return stats; }
+  const list = await env.RADAR_KV.list({ prefix: "user:" });
+  const users = [];
+  for (const k of list.keys)
+    users.push({ uid: k.name.slice(5), user: await getUser(env, k.name.slice(5)) });
   let items = opts.items || null;
-  let feedDelayed = false;
+  let feedDelayed = false, viaFallback = false;
   if (!items) {
     const prevHealth = await getFeedHealth(env);
     try {
@@ -384,15 +520,20 @@ async function runPoll(env, opts) {
       feedDelayed = feedIsDelayed(prevHealth, now);
       await recordFeedHealth(env, true, null, now);
     } catch (e) {
-      items = []; stats.error = String(e && e.message || e);
+      stats.error = String(e && e.message || e);
       await recordFeedHealth(env, false, stats.error, now);
+      /* catalog down: exact watches still get checked directly */
+      const fb = await runExactFallback(env, users,
+        Object.assign({}, opts, { now })).catch(() => null);
+      items = fb ? fb.items : [];
+      viaFallback = !!fb;
+      stats.fallback = fb ? { checked: fb.checked, found: fb.found,
+        errors: fb.errors, attempts: fb.attempts, skipped: fb.skipped,
+        budgetExhausted: fb.budgetExhausted } : null;
     }
   }
   stats.items = items.length;
-  const list = await env.RADAR_KV.list({ prefix: "user:" });
-  for (const k of list.keys) {
-    const uid = k.name.slice(5);
-    const user = await getUser(env, uid);
+  for (const { uid, user } of users) {
     stats.users++;
     let dirty = false;
     /* 1. deliver due delayed (Free) alerts */
@@ -454,7 +595,8 @@ async function runPoll(env, opts) {
         dirty = true;
         if (!fresh.length) continue;
         const text = formatAlert(item, watch, match, fresh,
-          { now, delayed: !pro, feedDelayed, prevPrice: seen ? seen.price : null });
+          { now, delayed: !pro, feedDelayed, viaFallback,
+            prevPrice: seen ? seen.price : null });
         if (texts.length < ALERT_CAP) texts.push(text);
         else cappedNames.push("@" + item.name);
       }
@@ -761,6 +903,7 @@ export default {
 export const _test = { handleMessage, handleUpdate, validateInitData,
   matchesWatch, editDistance, validateWatch, parseWatchCommand, describeWatch,
   addWatch, deleteWatch, getUser, putUser, isPro, grantPro, runPoll,
-  fetchCatalog, getFeed, refreshFeedCache, getFeedHealth, recordFeedHealth,
+  fetchCatalog, fetchUsernameOnce, normalizeUsernameItem, runExactFallback,
+  getFeed, refreshFeedCache, getFeedHealth, recordFeedHealth,
   feedIsDelayed, feedDelayNote, formatAlert, parseTimeMs, normalizeItem,
   PRO_STARS, FREE_LIMIT, PRO_LIMIT, FREE_DELAY_MS, ALERT_CAP };

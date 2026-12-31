@@ -137,7 +137,8 @@
       banner.innerHTML = icon("clock") + "<span><b>Feed delayed.</b> The listing source is not " +
         "answering right now, so these are the last known listings from " + esc(since) +
         ". Prices may have moved and some auctions may have ended — verify on Fragment. " +
-        "Alerts resume automatically when the feed recovers.</span>";
+        "Exact-name watches are still checked directly; keyword and similar-name watches " +
+        "wait until the feed recovers.</span>";
       banner.className = "feed-banner on";
     } else {
       banner.innerHTML = "";

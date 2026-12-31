@@ -1,5 +1,5 @@
 /* NameRadar service worker — network-first, cache is offline fallback only. */
-var CACHE = "nameradar-v2";
+var CACHE = "nameradar-v3";
 var SHELL = [
   "./", "index.html", "app.js", "helpers.js", "icons.js",
   "manifest.webmanifest", "icon-192.png", "icon-512.png"
